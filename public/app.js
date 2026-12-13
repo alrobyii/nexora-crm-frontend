@@ -1,4 +1,5 @@
 const STATUSES = ['new', 'contacted', 'qualified', 'proposal', 'won', 'lost'];
+const PAGE_SIZES = [10, 20, 30, 50, 100, 200, 500];
 const ROLE_LABEL = { super_admin: 'Super Admin', admin: 'Admin', manager: 'Manager', sales: 'Sales' };
 // A user must report to exactly one level above their own role.
 const PARENT_ROLE = { admin: 'super_admin', manager: 'admin', sales: 'manager' };
@@ -16,7 +17,7 @@ const state = {
   users: [],
   selected: new Set(),
   reminderTimer: null,
-  leads: { page: 1, pageSize: 25, search: '', status: '' },
+  leads: { page: 1, pageSize: 20, search: '', status: '', ids: [] },
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -198,6 +199,7 @@ async function renderLeads() {
   const [res, users] = await Promise.all([api(`/leads?${params}`), needUsers ? loadUsers() : []]);
   const pages = Math.max(1, Math.ceil(res.total / L.pageSize));
   const colspan = can('leads.assign') ? 11 : 10;
+  L.ids = res.data.map((l) => l.id);
 
   $('#main').innerHTML = `
     <div class="toolbar">
@@ -205,6 +207,9 @@ async function renderLeads() {
       <input id="search" placeholder="Search name, email, number, ID" value="${esc(L.search)}">
       <select id="statusFilter"><option value="">All statuses</option>
         ${STATUSES.map((s) => `<option value="${s}" ${L.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+      </select>
+      <select id="pageSize" title="Leads per page">
+        ${PAGE_SIZES.map((n) => `<option value="${n}" ${L.pageSize === n ? 'selected' : ''}>${n} per page</option>`).join('')}
       </select>
       ${can('leads.create') ? '<button class="btn primary" id="newLead">New lead</button>' : ''}
       ${can('leads.import') ? '<label class="btn">Import<input type="file" id="importFile" accept=".csv,.xlsx,.xls" hidden></label>' : ''}
@@ -238,6 +243,7 @@ async function renderLeads() {
     if (e.key === 'Enter') { L.search = e.target.value.trim(); L.page = 1; reload(); }
   };
   $('#statusFilter').onchange = (e) => { L.status = e.target.value; L.page = 1; reload(); };
+  $('#pageSize').onchange = (e) => { L.pageSize = Number(e.target.value); L.page = 1; reload(); };
   $('#prev').onclick = () => { L.page -= 1; reload(); };
   $('#next').onclick = () => { L.page += 1; reload(); };
   $('#newLead')?.addEventListener('click', () => openLeadForm(null));
@@ -383,9 +389,16 @@ async function openLead(id, startTab = 'Overview') {
   const l = d.lead;
   const digits = (n) => String(n || '').replace(/\D/g, '');
   const tabs = ['Overview', 'Comments', 'Notes', 'Tasks', 'History'];
+  const idx = state.view === 'leads' ? state.leads.ids.indexOf(l.id) : -1;
+  const navHtml = idx < 0 ? '' : `
+    <span class="lead-nav">
+      <button class="btn" id="prevLead" ${idx > 0 ? '' : 'disabled'}>&larr; Previous</button>
+      <button class="btn" id="nextLead" ${idx < state.leads.ids.length - 1 ? '' : 'disabled'}>Next &rarr;</button>
+    </span>`;
 
   openModal(`${l.leadNo} · ${l.name}`, `
     <div class="lead-head">
+      ${navHtml}
       <span class="badge s-${esc(l.status)}">${esc(l.status)}</span>
       ${l.phone ? `<a class="btn" href="tel:${esc(l.phone)}">Call</a>` : ''}
       ${(l.whatsapp || l.phone) ? `<a class="btn" target="_blank" rel="noopener" href="https://wa.me/${digits(l.whatsapp || l.phone)}">WhatsApp</a>` : ''}
@@ -393,6 +406,8 @@ async function openLead(id, startTab = 'Overview') {
     <div class="tabs">${tabs.map((t) => `<button class="tabbtn" data-tab="${t}">${t}</button>`).join('')}</div>
     <div id="tabBody"></div>`, (root) => {
     root.querySelectorAll('.tabbtn').forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
+    $('#prevLead')?.addEventListener('click', () => openLead(state.leads.ids[idx - 1]).catch((e) => toast(e.message, 'error')));
+    $('#nextLead')?.addEventListener('click', () => openLead(state.leads.ids[idx + 1]).catch((e) => toast(e.message, 'error')));
     showTab(startTab);
   });
 
