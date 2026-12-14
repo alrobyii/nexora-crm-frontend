@@ -52,7 +52,7 @@ async function api(path, opts = {}) {
     body = JSON.stringify(body);
   }
   const method = opts.method || (body !== undefined ? 'POST' : 'GET');
-  const res = await fetch(`${window.CRM_API_BASE || ''}/api${path}`, { method, headers, body });
+  const res = await fetch(`${window.CRM_API_BASE || '' /api${path}`, { method, headers, body });
   if (res.status === 401 && state.token) {
     logout();
     throw new Error('Session expired, please sign in again');
@@ -265,7 +265,7 @@ async function renderLeads() {
   const pages = Math.max(1, Math.ceil(res.total / L.pageSize));
   L.total = res.total;
   L.ids = res.data.map((l) => l.id);
-  const advancedCount = Object.keys(activeFilters()).filter((k) => k !== 'search' && k !== 'status').length;
+  const advancedCount = Object.keys(activeFilters()).filter((k) => k !== 'search').length;
   const showBulk = canBulk();
   const colspan = showBulk ? 11 : 10;
 
@@ -286,6 +286,9 @@ async function renderLeads() {
     <details class="filters" ${advancedCount ? 'open' : ''}>
       <summary>Advanced filters${advancedCount ? ` (${advancedCount} active)` : ''}</summary>
       <div class="filter-grid">
+        <label>Status<select id="fStatus"><option value="">Any status</option>
+          ${STATUSES.map((s) => `<option value="${esc(s)}" ${F.status === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+        </select></label>
         ${can('leads.assign') ? `<label>Owner<select id="fOwner"><option value="">Any owner</option>
           ${users.map((u) => `<option value="${u.id}" ${F.ownerId === u.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}
         </select></label>` : ''}
@@ -352,7 +355,7 @@ async function renderLeads() {
   $('#importFile')?.addEventListener('change', importFile);
   document.querySelectorAll('[data-export]').forEach((b) => (b.onclick = () => exportLeads(b.dataset.export)));
 
-  const pick = { fOwner: 'ownerId', fCampaign: 'campaign', fAffiliate: 'affiliate', fSource: 'source', fCountry: 'country', fFrom: 'createdFrom', fTo: 'createdTo', fOrigin: 'origin' };
+  const pick = { fStatus: 'status', fOwner: 'ownerId', fCampaign: 'campaign', fAffiliate: 'affiliate', fSource: 'source', fCountry: 'country', fFrom: 'createdFrom', fTo: 'createdTo', fOrigin: 'origin' };
   $('#applyFilters').onclick = () => {
     const patch = {};
     for (const [id, key] of Object.entries(pick)) if ($(`#${id}`)) patch[key] = $(`#${id}`).value.trim();
