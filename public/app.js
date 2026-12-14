@@ -52,7 +52,7 @@ async function api(path, opts = {}) {
     body = JSON.stringify(body);
   }
   const method = opts.method || (body !== undefined ? 'POST' : 'GET');
-  const res = await fetch(`${window.CRM_API_BASE || '' /api${path}`, { method, headers, body });
+  const res = await fetch(`${window.CRM_API_BASE || ''}/api${path}`, { method, headers, body });
   if (res.status === 401 && state.token) {
     logout();
     throw new Error('Session expired, please sign in again');
