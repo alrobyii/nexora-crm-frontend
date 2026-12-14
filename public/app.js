@@ -1,4 +1,9 @@
-const STATUSES = ['new', 'contacted', 'qualified', 'proposal', 'won', 'lost'];
+const STATUSES = [
+  'Fresh', 'New', 'Follow Up', 'Call Later', 'Call Back', 'No ANswer', 'Intersted', 'Interested', 'FTD',
+  'Will Deposit', 'Not Intersted', 'Not Interested', 'Wrong Info', 'Duplicate', 'Moved',
+  'new', 'contacted', 'qualified', 'proposal', 'won', 'lost',
+];
+const FILTER_KEYS = ['search', 'status', 'ownerId', 'campaign', 'affiliate', 'source', 'country', 'createdFrom', 'createdTo', 'origin'];
 const PAGE_SIZES = [10, 20, 30, 50, 100, 200, 500];
 const ROLE_LABEL = { super_admin: 'Super Admin', admin: 'Admin', manager: 'Manager', sales: 'Sales' };
 // A user must report to exactly one level above their own role.
@@ -17,7 +22,9 @@ const state = {
   users: [],
   selected: new Set(),
   reminderTimer: null,
-  leads: { page: 1, pageSize: 20, search: '', status: '', ids: [] },
+  leads: { page: 1, pageSize: 20, total: 0, ids: [], filters: {} },
+  // When set, bulk actions target every lead matching this filter snapshot instead of selected IDs.
+  matchAll: null,
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -174,9 +181,11 @@ async function renderDashboard() {
 
 /* ---------- leads ---------- */
 
+const canBulk = () => can('leads.assign') || can('leads.status') || can('leads.delete');
+
 const rowHtml = (l) => `
   <tr data-id="${l.id}">
-    ${can('leads.assign') ? `<td><input type="checkbox" class="sel" value="${l.id}" ${state.selected.has(l.id) ? 'checked' : ''}></td>` : ''}
+    ${canBulk() ? `<td><input type="checkbox" class="sel" value="${l.id}" ${state.selected.has(l.id) || state.matchAll ? 'checked' : ''}></td>` : ''}
     <td>${esc(l.leadNo)}</td>
     <td class="link">${esc(l.name)}</td>
     <td>${esc(l.email || '')}</td>
@@ -189,24 +198,83 @@ const rowHtml = (l) => `
     <td>${fmtDate(l.updatedAt)}</td>
   </tr>`;
 
+/** Filter values currently in effect (non-empty only). */
+function activeFilters() {
+  const out = {};
+  for (const k of FILTER_KEYS) if (state.leads.filters[k]) out[k] = state.leads.filters[k];
+  return out;
+}
+
+function selectionCount() {
+  return state.matchAll ? state.leads.total : state.selected.size;
+}
+
+function bulkTarget() {
+  return state.matchAll ? { filter: state.matchAll } : { leadIds: [...state.selected] };
+}
+
+/** Switching from "all matching" back to explicit rows keeps the visible page selected. */
+function leaveMatchAll() {
+  if (state.matchAll) {
+    state.matchAll = null;
+    state.selected = new Set(state.leads.ids);
+  }
+}
+
+function clearSelection() {
+  state.selected.clear();
+  state.matchAll = null;
+  updateSelectionUi();
+}
+
+/** Keeps checkboxes, counters, banner and bulk buttons in sync with state. */
+function updateSelectionUi() {
+  if (!canBulk()) return;
+  const L = state.leads;
+  const picked = L.ids.filter((id) => state.selected.has(id)).length;
+  document.querySelectorAll('.sel').forEach((cb) => {
+    cb.checked = !!state.matchAll || state.selected.has(cb.value);
+  });
+  const selAll = $('#selAll');
+  if (selAll) {
+    selAll.checked = L.ids.length > 0 && picked === L.ids.length;
+    selAll.indeterminate = picked > 0 && picked < L.ids.length;
+  }
+  const n = selectionCount();
+  $('#selCount').textContent = state.matchAll ? `All ${L.total} matching leads selected` : `${n} selected`;
+  ['#bulkAssign', '#bulkStatusBtn', '#bulkDelete', '#clearSel'].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.disabled = n === 0;
+  });
+  const banner = $('#selBanner');
+  if (state.matchAll) {
+    banner.innerHTML = `All ${L.total} matching leads are selected across pages.`;
+  } else if (L.ids.length && picked === L.ids.length && L.total > L.pageSize) {
+    banner.innerHTML = `All ${L.ids.length} leads on this page are selected. <button class="link-btn" id="selMatching">Select all ${L.total} matching leads</button>`;
+  } else {
+    banner.innerHTML = '';
+  }
+}
+
 async function renderLeads() {
   const L = state.leads;
-  const params = new URLSearchParams({ page: L.page, pageSize: L.pageSize });
-  if (L.search) params.set('search', L.search);
-  if (L.status) params.set('status', L.status);
-
+  const F = L.filters;
+  const params = new URLSearchParams({ page: L.page, pageSize: L.pageSize, ...activeFilters() });
   const needUsers = can('leads.assign') || can('leads.create');
   const [res, users] = await Promise.all([api(`/leads?${params}`), needUsers ? loadUsers() : []]);
   const pages = Math.max(1, Math.ceil(res.total / L.pageSize));
-  const colspan = can('leads.assign') ? 11 : 10;
+  L.total = res.total;
   L.ids = res.data.map((l) => l.id);
+  const advancedCount = Object.keys(activeFilters()).filter((k) => k !== 'search' && k !== 'status').length;
+  const showBulk = canBulk();
+  const colspan = showBulk ? 11 : 10;
 
   $('#main').innerHTML = `
     <div class="toolbar">
       <h2>Leads <span class="muted">(${res.total})</span></h2>
-      <input id="search" placeholder="Search name, email, number, ID" value="${esc(L.search)}">
+      <input id="search" placeholder="Search name, email, number, ID" value="${esc(F.search || '')}">
       <select id="statusFilter"><option value="">All statuses</option>
-        ${STATUSES.map((s) => `<option value="${s}" ${L.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+        ${STATUSES.map((s) => `<option value="${esc(s)}" ${F.status === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
       </select>
       <select id="pageSize" title="Leads per page">
         ${PAGE_SIZES.map((n) => `<option value="${n}" ${L.pageSize === n ? 'selected' : ''}>${n} per page</option>`).join('')}
@@ -215,18 +283,46 @@ async function renderLeads() {
       ${can('leads.import') ? '<label class="btn">Import<input type="file" id="importFile" accept=".csv,.xlsx,.xls" hidden></label>' : ''}
       ${can('leads.export') ? '<button class="btn" data-export="csv">Export CSV</button><button class="btn" data-export="xlsx">Export Excel</button>' : ''}
     </div>
-    ${can('leads.assign') ? `
+    <details class="filters" ${advancedCount ? 'open' : ''}>
+      <summary>Advanced filters${advancedCount ? ` (${advancedCount} active)` : ''}</summary>
+      <div class="filter-grid">
+        ${can('leads.assign') ? `<label>Owner<select id="fOwner"><option value="">Any owner</option>
+          ${users.map((u) => `<option value="${u.id}" ${F.ownerId === u.id ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}
+        </select></label>` : ''}
+        <label>Campaign<input id="fCampaign" value="${esc(F.campaign || '')}"></label>
+        <label>Affiliate<input id="fAffiliate" value="${esc(F.affiliate || '')}"></label>
+        <label>Source<input id="fSource" value="${esc(F.source || '')}"></label>
+        <label>Country<input id="fCountry" value="${esc(F.country || '')}"></label>
+        <label>Created from<input type="date" id="fFrom" value="${esc(F.createdFrom || '')}"></label>
+        <label>Created to<input type="date" id="fTo" value="${esc(F.createdTo || '')}"></label>
+        <label>Origin<select id="fOrigin"><option value="">All leads</option>
+          <option value="imported" ${F.origin === 'imported' ? 'selected' : ''}>Imported from file</option>
+        </select></label>
+      </div>
+      <div class="filter-actions">
+        <button class="btn primary" id="applyFilters">Apply filters</button>
+        <button class="btn" id="resetFilters">Reset advanced</button>
+      </div>
+    </details>
+    ${showBulk ? `
       <div class="toolbar bulk">
-        <span id="selCount">${state.selected.size} selected</span>
-        <select id="bulkOwner"><option value="">Assign to…</option>
+        <span id="selCount"></span>
+        ${can('leads.assign') ? `<select id="bulkOwner"><option value="">Assign to…</option>
           ${users.map((u) => `<option value="${u.id}">${esc(u.name)} (${ROLE_LABEL[u.role]})</option>`).join('')}
         </select>
-        <button class="btn" id="bulkAssign">Assign</button>
-      </div>` : ''}
+        <button class="btn" id="bulkAssign">Assign</button>` : ''}
+        ${can('leads.status') ? `<select id="bulkStatus"><option value="">Change status…</option>
+          ${STATUSES.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}
+        </select>
+        <button class="btn" id="bulkStatusBtn">Apply status</button>` : ''}
+        ${can('leads.delete') ? '<button class="btn danger" id="bulkDelete">Delete</button>' : ''}
+        <button class="btn" id="clearSel">Clear selection</button>
+      </div>
+      <div id="selBanner" class="banner"></div>` : ''}
     <div class="table-wrap">
       <table class="grid">
         <thead><tr>
-          ${can('leads.assign') ? '<th><input type="checkbox" id="selAll"></th>' : ''}
+          ${showBulk ? '<th><input type="checkbox" id="selAll"></th>' : ''}
           <th>Lead ID</th><th>Name</th><th>Email</th><th>Number</th><th>Status</th><th>Fax</th>
           <th>Campaign / Affiliate</th><th>Owner</th><th>Created</th><th>Last modified</th>
         </tr></thead>
@@ -239,32 +335,64 @@ async function renderLeads() {
       <button class="btn" id="next" ${L.page >= pages ? 'disabled' : ''}>Next</button>
     </div>`;
 
-  $('#search').onkeydown = (e) => {
-    if (e.key === 'Enter') { L.search = e.target.value.trim(); L.page = 1; reload(); }
+  const go_ = (patch) => {
+    Object.assign(L.filters, patch);
+    L.page = 1;
+    state.matchAll = null;
+    reload();
   };
-  $('#statusFilter').onchange = (e) => { L.status = e.target.value; L.page = 1; reload(); };
-  $('#pageSize').onchange = (e) => { L.pageSize = Number(e.target.value); L.page = 1; reload(); };
-  $('#prev').onclick = () => { L.page -= 1; reload(); };
-  $('#next').onclick = () => { L.page += 1; reload(); };
+  $('#search').onkeydown = (e) => {
+    if (e.key === 'Enter') go_({ search: e.target.value.trim() });
+  };
+  $('#statusFilter').onchange = (e) => go_({ status: e.target.value });
+  $('#pageSize').onchange = (e) => { L.pageSize = Number(e.target.value); L.page = 1; state.matchAll = null; reload(); };
+  $('#prev').onclick = () => { L.page -= 1; state.matchAll = null; reload(); };
+  $('#next').onclick = () => { L.page += 1; state.matchAll = null; reload(); };
   $('#newLead')?.addEventListener('click', () => openLeadForm(null));
   $('#importFile')?.addEventListener('change', importFile);
   document.querySelectorAll('[data-export]').forEach((b) => (b.onclick = () => exportLeads(b.dataset.export)));
-  $('#bulkAssign')?.addEventListener('click', bulkAssign);
-  $('#selAll')?.addEventListener('change', (e) => {
-    res.data.forEach((l) => (e.target.checked ? state.selected.add(l.id) : state.selected.delete(l.id)));
-    reload();
-  });
+
+  const pick = { fOwner: 'ownerId', fCampaign: 'campaign', fAffiliate: 'affiliate', fSource: 'source', fCountry: 'country', fFrom: 'createdFrom', fTo: 'createdTo', fOrigin: 'origin' };
+  $('#applyFilters').onclick = () => {
+    const patch = {};
+    for (const [id, key] of Object.entries(pick)) if ($(`#${id}`)) patch[key] = $(`#${id}`).value.trim();
+    go_(patch);
+  };
+  $('#resetFilters').onclick = () => {
+    const patch = {};
+    for (const key of Object.values(pick)) patch[key] = '';
+    go_(patch);
+  };
+
   $('tbody').onclick = (e) => {
     const tr = e.target.closest('tr[data-id]');
-    if (!tr) return;
-    if (e.target.classList.contains('sel')) {
-      e.target.checked ? state.selected.add(tr.dataset.id) : state.selected.delete(tr.dataset.id);
-      $('#selCount').textContent = `${state.selected.size} selected`;
-      return;
-    }
-    if (e.target.closest('a')) return;
+    if (!tr || e.target.closest('input, a, button')) return;
     openLead(tr.dataset.id).catch((err) => toast(err.message, 'error'));
   };
+
+  if (showBulk) {
+    $('#bulkAssign')?.addEventListener('click', bulkAssign);
+    $('#bulkStatusBtn')?.addEventListener('click', bulkStatus);
+    $('#bulkDelete')?.addEventListener('click', bulkDelete);
+    $('#clearSel').onclick = clearSelection;
+    $('#selAll').onchange = (e) => {
+      leaveMatchAll();
+      L.ids.forEach((id) => (e.target.checked ? state.selected.add(id) : state.selected.delete(id)));
+      updateSelectionUi();
+    };
+    $('#selBanner').onclick = (e) => {
+      if (e.target.id !== 'selMatching') return;
+      state.matchAll = activeFilters();
+      updateSelectionUi();
+    };
+    $('tbody').onchange = (e) => {
+      if (!e.target.classList.contains('sel')) return;
+      leaveMatchAll();
+      e.target.checked ? state.selected.add(e.target.value) : state.selected.delete(e.target.value);
+      updateSelectionUi();
+    };
+    updateSelectionUi();
+  }
 }
 
 async function importFile(e) {
@@ -298,15 +426,46 @@ async function exportLeads(format) {
 async function bulkAssign() {
   const ownerId = $('#bulkOwner').value;
   if (!ownerId) return toast('Choose an owner first', 'warn');
-  if (!state.selected.size) return toast('Select at least one lead', 'warn');
+  if (!selectionCount()) return toast('Select at least one lead', 'warn');
   try {
-    const r = await api('/leads/assign', { body: { leadIds: [...state.selected], ownerId } });
+    const r = await api('/leads/assign', { body: { ...bulkTarget(), ownerId } });
     toast(`Assigned ${r.updated} lead(s)${r.skipped ? `, ${r.skipped} outside your scope` : ''}.`, 'success');
-    state.selected.clear();
-    reload();
+    afterBulk();
   } catch (err) {
     toast(err.message, 'error');
   }
+}
+
+async function bulkStatus() {
+  const status = $('#bulkStatus').value;
+  if (!status) return toast('Choose a status first', 'warn');
+  if (!selectionCount()) return toast('Select at least one lead', 'warn');
+  try {
+    const r = await api('/leads/bulk/status', { body: { ...bulkTarget(), status } });
+    toast(`Status set to "${status}" on ${r.updated} lead(s).`, 'success');
+    afterBulk();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function bulkDelete() {
+  const n = selectionCount();
+  if (!n) return toast('Select at least one lead', 'warn');
+  if (!confirm(`Delete ${n} lead(s)? Their notes, tasks, comments and history are removed too. This cannot be undone.`)) return;
+  try {
+    const r = await api('/leads/bulk/delete', { body: bulkTarget() });
+    toast(`Deleted ${r.deleted} lead(s).`, 'success');
+    afterBulk();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+function afterBulk() {
+  state.selected.clear();
+  state.matchAll = null;
+  reload();
 }
 
 /* ---------- modal ---------- */
